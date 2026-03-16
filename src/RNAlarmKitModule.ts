@@ -16,8 +16,14 @@ declare class AlarmkitModule extends NativeModule<AlarmkitModuleEvents> {
   ): Promise<string>;
   listAlarms(): Promise<AlarmInfo[]>;
   getAlarm(id: string): Promise<AlarmInfo | null>;
-  cancelAlarm(id: string): Promise<void>; // TODO: implement in native code
+  cancelAlarm(id: string): Promise<void>;
   cancelAllAlarms(): Promise<void>;
+  updateAlarm(
+    id: string,
+    hour: number,
+    minute: number,
+    repeats: number[],
+  ): Promise<string>;
 }
 
 export default requireNativeModule<AlarmkitModule>("RNAlarmKit");

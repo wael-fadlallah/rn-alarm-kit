@@ -29,6 +29,8 @@ A React Native module that provides native alarm scheduling capabilities using i
 - ✅ Custom alarm UI with title, buttons, and colors
 - ✅ Request alarm authorization
 - ✅ List all scheduled alarms
+- ✅ Update existing alarms
+- ✅ Cancel a specific alarm
 - ✅ Cancel all alarms
 - ✅ Built with Expo Modules for seamless integration
 
@@ -93,7 +95,13 @@ if (authorized) {
 const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
   8, // hour (0-23)
   30, // minute (0-59)
-  null // no repeat days
+  [], // no repeat days (one-time)
+  {
+    title: "Wake Up",
+    stopButtonText: "Stop",
+    textColor: "#FFFFFF",
+    tintColor: "#FF0000",
+  }
 );
 
 console.log("Alarm scheduled:", alarmId);
@@ -106,7 +114,13 @@ console.log("Alarm scheduled:", alarmId);
 const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
   7, // hour
   0, // minute
-  [2, 4, 6] // days: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
+  [2, 4, 6], // days: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat
+  {
+    title: "Morning Alarm",
+    stopButtonText: "Dismiss",
+    textColor: "#FFFFFF",
+    tintColor: "#007AFF",
+  }
 );
 ```
 
@@ -117,7 +131,13 @@ const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
 const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
   6, // hour (6:00 AM)
   0, // minute
-  [1, 2, 3, 4, 5, 6, 7] // All days of the week
+  [1, 2, 3, 4, 5, 6, 7], // All days of the week
+  {
+    title: "Daily Wake Up",
+    stopButtonText: "Stop",
+    textColor: "#FFFFFF",
+    tintColor: "#34C759",
+  }
 );
 ```
 
@@ -128,14 +148,21 @@ const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
 const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
   9, // hour (9:00 AM)
   0, // minute
-  [1, 7] // 1=Sunday, 7=Saturday
+  [1, 7], // 1=Sunday, 7=Saturday
+  {
+    title: "Weekend Alarm",
+    stopButtonText: "Stop",
+    textColor: "#FFFFFF",
+    tintColor: "#FF9500",
+    subtitle: "Sleep in a little",
+  }
 );
 ```
 
 ### List All Alarms
 
 ```typescript
-const alarms = ReactNativeAlarmkit.listAlarms();
+const alarms = await ReactNativeAlarmkit.listAlarms();
 
 // Returns array of alarm objects:
 // [
@@ -147,15 +174,28 @@ const alarms = ReactNativeAlarmkit.listAlarms();
 // ]
 ```
 
-### Canel an Alarm
+### Cancel an Alarm
 
-TODO
+```typescript
+await ReactNativeAlarmkit.cancelAlarm("alarm-uuid-string");
+```
+
+### Update an Alarm
+
+```typescript
+// Update an existing alarm to 9:15 AM on Tuesday and Thursday
+const newAlarmId = await ReactNativeAlarmkit.updateAlarm(
+  "alarm-uuid-string", // existing alarm ID
+  9, // new hour (0-23)
+  15, // new minute (0-59)
+  [3, 5] // new repeat days: 3=Tue, 5=Thu
+);
+```
 
 ### Cancel All Alarms
 
 ```typescript
-const result = ReactNativeAlarmkit.cancelAllAlarms();
-console.log(`Cancelled ${result.cancelledCount} alarms`);
+await ReactNativeAlarmkit.cancelAllAlarms();
 ```
 
 ## API Reference
@@ -164,33 +204,136 @@ console.log(`Cancelled ${result.cancelledCount} alarms`);
 
 Requests permission to schedule alarms. Returns `true` if authorized, `false` otherwise.
 
-### `scheduleAlarm(hour: number, minute: number, repeatDays: number[] | null): Promise<string>`
+### `scheduleAlarm(hour, minute, repeats, config): Promise<string>`
 
 Schedules an alarm and returns its unique ID.
 
 **Parameters:**
 
-- `hour` (0-23): Hour in 24-hour format
-- `minute` (0-59): Minute
-- `repeatDays` (optional): Array of days to repeat (1=Sunday, 2=Monday, ..., 7=Saturday). Pass `null` or empty array for one-time alarm.
+- `hour` (number, 0-23): Hour in 24-hour format
+- `minute` (number, 0-59): Minute
+- `repeats` (number[]): Array of days to repeat (1=Sunday, 2=Monday, ..., 7=Saturday). Pass an empty array for a one-time alarm.
+- `config` ([AlarmConfig](#alarmconfig)): Alarm UI configuration
 
 **Returns:** Alarm UUID as a string
 
-### `listAlarms(): Array<AlarmInfo>`
+### `listAlarms(): Promise<AlarmInfo[]>`
 
 Returns all scheduled alarms.
 
-**Returns:** Array of objects with:
+**Returns:** Array of [`AlarmInfo`](#alarminfo) objects.
 
-- `id`: Alarm UUID
-- `state`: Current alarm state (e.g., "scheduled", "alerting")
-- `scheduledTime`: Formatted time and repeat days (e.g., "08:30 (Mon, Wed)")
+### `getAlarm(id): Promise<AlarmInfo | null>`
 
-### `cancelAllAlarms(): { success: boolean, cancelledCount: number }`
+Returns a single alarm by its ID, or `null` if not found.
+
+**Parameters:**
+
+- `id` (string): The UUID of the alarm
+
+**Returns:** An [`AlarmInfo`](#alarminfo) object or `null`
+
+### `cancelAlarm(id): Promise<void>`
+
+Cancels a specific alarm by its ID.
+
+**Parameters:**
+
+- `id` (string): The UUID of the alarm to cancel
+
+### `updateAlarm(id, hour, minute, repeats): Promise<string>`
+
+Updates an existing alarm's time and repeat schedule.
+
+**Parameters:**
+
+- `id` (string): The UUID of the alarm to update
+- `hour` (number, 0-23): New hour in 24-hour format
+- `minute` (number, 0-59): New minute
+- `repeats` (number[]): Array of days to repeat (1=Sunday, 2=Monday, ..., 7=Saturday). Pass an empty array for a one-time alarm.
+
+**Returns:** The new alarm UUID as a string
+
+### `cancelAllAlarms(): Promise<void>`
 
 Cancels all scheduled alarms.
 
-**Returns:** Object with success status and count of cancelled alarms
+## Events
+
+The module emits events when alarms fire or are dismissed. Subscribe using Expo's event listener API:
+
+```typescript
+import ReactNativeAlarmkit from "rn-alarm-kit";
+
+// Listen for alarm firing (e.g., when the alarm goes off)
+const firedSubscription = ReactNativeAlarmkit.addListener(
+  "onAlarmFired",
+  (event) => {
+    console.log("Alarm fired:", event.alarmId);
+  }
+);
+
+// Listen for alarm dismissal
+const dismissedSubscription = ReactNativeAlarmkit.addListener(
+  "onAlarmDismissed",
+  (event) => {
+    console.log("Alarm dismissed:", event.alarmId);
+  }
+);
+
+// Clean up listeners when done
+firedSubscription.remove();
+dismissedSubscription.remove();
+```
+
+### Event Payloads
+
+- **`onAlarmFired`** — `{ alarmId: string }` — Emitted when an alarm fires while the app is in the foreground
+- **`onAlarmDismissed`** — `{ alarmId: string }` — Emitted when an alarm is dismissed
+
+## Types
+
+### `AlarmConfig`
+
+Configuration for the alarm UI presentation.
+
+```typescript
+type AlarmConfig = {
+  title: string; // Alarm title displayed to the user
+  stopButtonText: string; // Text for the stop/dismiss button
+  textColor: string; // Text color as hex string (e.g., "#FFFFFF")
+  tintColor: string; // Tint/accent color as hex string (e.g., "#FF0000")
+  subtitle?: string; // Optional subtitle text
+};
+```
+
+### `AlarmInfo`
+
+Information about a scheduled alarm.
+
+```typescript
+type AlarmInfo = {
+  id: string; // Alarm UUID
+  state: string; // Current state (e.g., "scheduled", "alerting")
+  scheduledTime: string; // Formatted time and repeat days (e.g., "08:30 (Mon, Wed)")
+};
+```
+
+### `AlarmFiredPayload`
+
+```typescript
+type AlarmFiredPayload = {
+  alarmId: string;
+};
+```
+
+### `AlarmDismissedPayload`
+
+```typescript
+type AlarmDismissedPayload = {
+  alarmId: string;
+};
+```
 
 ## Example
 
@@ -220,10 +363,6 @@ All times use **24-hour format**:
 - `0` = midnight (12:00 AM)
 - `12` = noon (12:00 PM)
 - `23` = 11:00 PM
-
-## Platform Support
-
-Currently **iOS only** (requires iOS 26.0+). Android support to be added at some point in the near feature
 
 ## Contributing
 
