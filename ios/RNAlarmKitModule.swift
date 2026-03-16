@@ -189,6 +189,7 @@ public class RNAlarmKitModule: Module {
 
         let alarm = try await alarmManager.schedule(id: id, configuration: alarmConfiguration)
         print(alarm.schedule.debugDescription)
+        saveAlarmConfig(id: alarm.id.uuidString, hour: hour, minute: minute, repeatDays: repeatDays ?? [], config: config)
         return alarm.id.uuidString
       } catch {
         print("Error scheduling alarm: \(error)")
@@ -227,7 +228,7 @@ public class RNAlarmKitModule: Module {
           try alarmManager.cancel(id: alarm.id)
           cancelledCount += 1
         }
-        
+        UserDefaults.standard.removeObject(forKey: "RNAlarmKit.alarmConfigs")
         return ["success": true, "cancelledCount": cancelledCount]
       } catch {
         print("Error clearing alarms: \(error)")
@@ -241,11 +242,93 @@ public class RNAlarmKitModule: Module {
       }
       do {
         try alarmManager.cancel(id: uuid)
+        removeAlarmConfig(id: uuid.uuidString)
         return ["success": true]
       } catch {
         print("Error cancelling alarm: \(error)")
         throw error
       }
+    }
+
+    AsyncFunction("updateAlarm") { (alarmId: String, hour: Int, minute: Int, repeatDays: [Int]?) in
+      guard let uuid = UUID(uuidString: alarmId) else {
+        throw NSError(domain: "RNAlarmKit", code: 1,
+          userInfo: [NSLocalizedDescriptionKey: "Invalid UUID: \(alarmId)"])
+      }
+      guard let stored = loadAlarmConfig(id: alarmId) else {
+        throw NSError(domain: "RNAlarmKit", code: 2,
+          userInfo: [NSLocalizedDescriptionKey: "No stored config for alarm: \(alarmId)"])
+      }
+
+      let existingAlarms = try alarmManager.alarms
+      guard existingAlarms.contains(where: { $0.id == uuid }) else {
+        removeAlarmConfig(id: alarmId)
+        throw NSError(domain: "RNAlarmKit", code: 3,
+          userInfo: [NSLocalizedDescriptionKey: "Alarm \(alarmId) no longer exists"])
+      }
+
+      let title          = stored["title"]          as? String ?? "Alarm"
+      let subtitle       = stored["subtitle"]       as? String
+      let stopButtonText = stored["stopButtonText"] as? String ?? "Stop"
+      let textColor      = colorFromHex(stored["textColor"] as? String ?? "#0000FF")
+      let tintColor      = colorFromHex(stored["tintColor"] as? String ?? "#FF0000")
+      let dismissIntent  = AlarmDismissedIntent(alarmIdentifier: uuid.uuidString)
+
+      var alarmDateComponents = DateComponents()
+      alarmDateComponents.hour = hour
+      alarmDateComponents.minute = minute
+      let alarmDate = Calendar.current.date(from: alarmDateComponents) ?? Date()
+      let timeFormatter = DateFormatter()
+      timeFormatter.dateStyle = .none
+      timeFormatter.timeStyle = .short
+
+      let metadata = AlarmActivityMetadata(
+        title: title,
+        subtitle: subtitle,
+        alarmTime: timeFormatter.string(from: alarmDate)
+      )
+      let attributes = AlarmAttributes(
+        presentation: AlarmPresentation(
+          alert: AlarmPresentation.Alert(
+            title: LocalizedStringResource(stringLiteral: title),
+            stopButton: AlarmButton(
+              text: LocalizedStringResource(stringLiteral: stopButtonText),
+              textColor: textColor,
+              systemImageName: "stop.circle"
+            )
+          )
+        ),
+        metadata: metadata,
+        tintColor: tintColor
+      )
+
+      let days = repeatDays ?? []
+      let cadence: Alarm.Schedule.Relative.Recurrence = days.isEmpty
+        ? .never
+        : .weekly(weekdayFromInt(days: days))
+      let schedule = Alarm.Schedule.relative(.init(
+        time: .init(hour: hour, minute: minute),
+        repeats: cadence
+      ))
+      let configuration = AlarmManager.AlarmConfiguration(
+        schedule: schedule,
+        attributes: attributes,
+        stopIntent: dismissIntent,
+        secondaryIntent: dismissIntent,
+      )
+
+      let updated = try await alarmManager.schedule(id: uuid, configuration: configuration)
+
+      var updatedStored = stored
+      updatedStored["hour"] = hour
+      updatedStored["minute"] = minute
+      updatedStored["repeatDays"] = days
+      let defaults = UserDefaults.standard
+      var all = defaults.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
+      all[uuid.uuidString] = updatedStored
+      defaults.set(all, forKey: "RNAlarmKit.alarmConfigs")
+
+      return updated.id.uuidString
     }
 
 
@@ -307,6 +390,35 @@ public class RNAlarmKitModule: Module {
       return weekdays
     }
     return []
+  }
+
+  private func saveAlarmConfig(id: String, hour: Int, minute: Int, repeatDays: [Int], config: [String: String]) {
+    let defaults = UserDefaults.standard
+    var stored = defaults.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
+    var entry: [String: Any] = [
+      "hour": hour,
+      "minute": minute,
+      "repeatDays": repeatDays,
+      "title": config["title"] ?? "Alarm",
+      "stopButtonText": config["stopButtonText"] ?? "Stop",
+      "textColor": config["textColor"] ?? "#0000FF",
+      "tintColor": config["tintColor"] ?? "#FF0000"
+    ]
+    if let subtitle = config["subtitle"] { entry["subtitle"] = subtitle }
+    stored[id] = entry
+    defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
+  }
+
+  private func loadAlarmConfig(id: String) -> [String: Any]? {
+    let stored = UserDefaults.standard.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
+    return stored[id] as? [String: Any]
+  }
+
+  private func removeAlarmConfig(id: String) {
+    let defaults = UserDefaults.standard
+    var stored = defaults.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
+    stored.removeValue(forKey: id)
+    defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
   }
 
   private func colorFromHex(_ hex: String) -> Color {
