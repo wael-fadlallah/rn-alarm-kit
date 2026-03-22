@@ -5,23 +5,38 @@ import type { AlarmInfo } from "rn-alarm-kit";
 import { DEFAULT_ALARM_CONFIG } from "../constants";
 import type { Time } from "../types";
 
+const INITIAL_SCHEDULE_FORM = {
+  time: { hour: "", minute: "" } as Time,
+  selectedDays: [] as number[],
+  config: DEFAULT_ALARM_CONFIG,
+};
+
+const INITIAL_UPDATE_FORM = {
+  alarmId: "",
+  time: { hour: "", minute: "" } as Time,
+  selectedDays: [] as number[],
+};
+
+const INITIAL_ALARM_DATA = {
+  alarms: [] as AlarmInfo[],
+  alarmIdToCancel: "",
+  dismissedAlarmId: null as string | null,
+};
+
 export function useAlarms() {
-  const [time, setTime] = useState<Time>({ hour: "", minute: "" });
-  const [alarms, setAlarms] = useState<AlarmInfo[]>([]);
-  const [alarmIdToCancel, setAlarmIdToCancel] = useState("");
-  const [selectedDays, setSelectedDays] = useState<number[]>([]);
-  const [updateAlarmId, setUpdateAlarmId] = useState("");
-  const [updateTime, setUpdateTime] = useState<Time>({ hour: "", minute: "" });
-  const [updateSelectedDays, setUpdateSelectedDays] = useState<number[]>([]);
-  const [dismissedAlarmId, setDismissedAlarmId] = useState<string | null>(null);
-  const [alarmConfig, setAlarmConfig] = useState(DEFAULT_ALARM_CONFIG);
+  const [scheduleForm, setScheduleForm] = useState(INITIAL_SCHEDULE_FORM);
+  const [updateForm, setUpdateForm] = useState(INITIAL_UPDATE_FORM);
+  const [alarmData, setAlarmData] = useState(INITIAL_ALARM_DATA);
 
   useEffect(() => {
     const subscription = ReactNativeAlarmkit.addListener(
       "onAlarmDismissed",
       (event) => {
         console.log("Alarm dismissed:", event.alarmId);
-        setDismissedAlarmId(event.alarmId);
+        setAlarmData((prev) => ({
+          ...prev,
+          dismissedAlarmId: event.alarmId,
+        }));
         Alert.alert(
           "Alarm Dismissed",
           `Alarm ${event.alarmId} was dismissed. The app was launched!`,
@@ -45,7 +60,12 @@ export function useAlarms() {
 
   useEffect(() => {
     listAlarms();
-  }, [alarmIdToCancel]);
+  }, [alarmData.alarmIdToCancel]);
+
+  const listAlarms = async () => {
+    const scheduledAlarms = await ReactNativeAlarmkit.listAlarms();
+    setAlarmData((prev) => ({ ...prev, alarms: scheduledAlarms }));
+  };
 
   const requestAuthorization = async () => {
     try {
@@ -60,71 +80,68 @@ export function useAlarms() {
   const scheduleAlarm = async () => {
     try {
       const alarmId = await ReactNativeAlarmkit.scheduleAlarm(
-        parseInt(time.hour),
-        parseInt(time.minute),
-        selectedDays,
-        alarmConfig,
+        parseInt(scheduleForm.time.hour),
+        parseInt(scheduleForm.time.minute),
+        scheduleForm.selectedDays,
+        scheduleForm.config,
       );
       console.log("Alarm scheduled with ID:", alarmId);
-      setTime({ hour: "", minute: "" });
-      setSelectedDays([]);
+      setScheduleForm(INITIAL_SCHEDULE_FORM);
       listAlarms();
     } catch (error) {
       console.error("Failed to schedule alarm", error);
     }
   };
 
-  const listAlarms = async () => {
-    const scheduledAlarms = await ReactNativeAlarmkit.listAlarms();
-    setAlarms(scheduledAlarms);
-  };
-
   const handleClearAlarms = async () => {
     await ReactNativeAlarmkit.cancelAllAlarms();
-    setAlarms([]);
+    setAlarmData((prev) => ({ ...prev, alarms: [] }));
   };
 
   const handleClearAlarm = async () => {
     try {
-      await ReactNativeAlarmkit.cancelAlarm(alarmIdToCancel);
-      setAlarms((prev) =>
-        prev.filter((alarm: any) => alarm.id !== alarmIdToCancel),
-      );
-      setAlarmIdToCancel("");
-      console.log(`Alarm ${alarmIdToCancel} cancelled`);
+      await ReactNativeAlarmkit.cancelAlarm(alarmData.alarmIdToCancel);
+      setAlarmData((prev) => ({
+        ...prev,
+        alarms: prev.alarms.filter(
+          (alarm: any) => alarm.id !== prev.alarmIdToCancel,
+        ),
+        alarmIdToCancel: "",
+      }));
+      console.log(`Alarm ${alarmData.alarmIdToCancel} cancelled`);
     } catch (error) {
       console.error("Failed to cancel alarm", error);
     }
   };
 
   const toggleDay = (dayId: number) => {
-    setSelectedDays((prev) =>
-      prev.includes(dayId)
-        ? prev.filter((id) => id !== dayId)
-        : [...prev, dayId],
-    );
+    setScheduleForm((prev) => ({
+      ...prev,
+      selectedDays: prev.selectedDays.includes(dayId)
+        ? prev.selectedDays.filter((id) => id !== dayId)
+        : [...prev.selectedDays, dayId],
+    }));
   };
 
   const toggleUpdateDay = (dayId: number) => {
-    setUpdateSelectedDays((prev) =>
-      prev.includes(dayId)
-        ? prev.filter((id) => id !== dayId)
-        : [...prev, dayId],
-    );
+    setUpdateForm((prev) => ({
+      ...prev,
+      selectedDays: prev.selectedDays.includes(dayId)
+        ? prev.selectedDays.filter((id) => id !== dayId)
+        : [...prev.selectedDays, dayId],
+    }));
   };
 
   const handleUpdateAlarm = async () => {
     try {
       const updatedId = await ReactNativeAlarmkit.updateAlarm(
-        updateAlarmId,
-        parseInt(updateTime.hour),
-        parseInt(updateTime.minute),
-        updateSelectedDays,
+        updateForm.alarmId,
+        parseInt(updateForm.time.hour),
+        parseInt(updateForm.time.minute),
+        updateForm.selectedDays,
       );
       console.log("Alarm updated:", updatedId);
-      setUpdateAlarmId("");
-      setUpdateTime({ hour: "", minute: "" });
-      setUpdateSelectedDays([]);
+      setUpdateForm(INITIAL_UPDATE_FORM);
       listAlarms();
     } catch (error) {
       console.error("Failed to update alarm", error);
@@ -132,27 +149,35 @@ export function useAlarms() {
   };
 
   return {
-    time,
-    setTime,
-    selectedDays,
+    // Schedule form
+    time: scheduleForm.time,
+    setTime: (t: Time) => setScheduleForm((prev) => ({ ...prev, time: t })),
+    selectedDays: scheduleForm.selectedDays,
     toggleDay,
-    alarmConfig,
-    setAlarmConfig,
+    alarmConfig: scheduleForm.config,
+    setAlarmConfig: (c: typeof DEFAULT_ALARM_CONFIG) =>
+      setScheduleForm((prev) => ({ ...prev, config: c })),
     scheduleAlarm,
-    alarms,
+    // Alarm data
+    alarms: alarmData.alarms,
     listAlarms,
-    updateAlarmId,
-    setUpdateAlarmId,
-    updateTime,
-    setUpdateTime,
-    updateSelectedDays,
+    // Update form
+    updateAlarmId: updateForm.alarmId,
+    setUpdateAlarmId: (id: string) =>
+      setUpdateForm((prev) => ({ ...prev, alarmId: id })),
+    updateTime: updateForm.time,
+    setUpdateTime: (t: Time) => setUpdateForm((prev) => ({ ...prev, time: t })),
+    updateSelectedDays: updateForm.selectedDays,
     toggleUpdateDay,
     handleUpdateAlarm,
-    alarmIdToCancel,
-    setAlarmIdToCancel,
+    // Cancel
+    alarmIdToCancel: alarmData.alarmIdToCancel,
+    setAlarmIdToCancel: (id: string) =>
+      setAlarmData((prev) => ({ ...prev, alarmIdToCancel: id })),
     handleClearAlarm,
     handleClearAlarms,
-    dismissedAlarmId,
+    // Events
+    dismissedAlarmId: alarmData.dismissedAlarmId,
     requestAuthorization,
   };
 }
