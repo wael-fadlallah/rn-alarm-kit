@@ -28,6 +28,9 @@ export default function App() {
   const [alarms, setAlarms] = useState<{}[]>([]);
   const [alarmIdToCancel, setAlarmIdToCancel] = useState("");
   const [selectedDays, setSelectedDays] = useState<number[]>([]);
+  const [updateAlarmId, setUpdateAlarmId] = useState("");
+  const [updateTime, setUpdateTime] = useState({ hour: "", minute: "" });
+  const [updateSelectedDays, setUpdateSelectedDays] = useState<number[]>([]);
   const [dismissedAlarmId, setDismissedAlarmId] = useState<string | null>(null);
   const [alarmConfig, setAlarmConfig] = useState({
     title: "Wake Up!",
@@ -124,6 +127,32 @@ export default function App() {
         ? prev.filter((id) => id !== dayId)
         : [...prev, dayId],
     );
+  };
+
+  const toggleUpdateDay = (dayId: number) => {
+    setUpdateSelectedDays((prev) =>
+      prev.includes(dayId)
+        ? prev.filter((id) => id !== dayId)
+        : [...prev, dayId],
+    );
+  };
+
+  const handleUpdateAlarm = async () => {
+    try {
+      const updatedId = await ReactNativeAlarmkit.updateAlarm(
+        updateAlarmId,
+        parseInt(updateTime.hour),
+        parseInt(updateTime.minute),
+        updateSelectedDays,
+      );
+      console.log("Alarm updated:", updatedId);
+      setUpdateAlarmId("");
+      setUpdateTime({ hour: "", minute: "" });
+      setUpdateSelectedDays([]);
+      listAlarms();
+    } catch (error) {
+      console.error("Failed to update alarm", error);
+    }
   };
 
   return (
@@ -247,7 +276,77 @@ export default function App() {
           </Group>
 
           <Group name="List Alarms">
-            <Text>{JSON.stringify(alarms, null, 2)}</Text>
+            <Text selectable>{JSON.stringify(alarms, null, 2)}</Text>
+          </Group>
+
+          <Group name="Update Alarm">
+            <TextInput
+              placeholder="Alarm UUID"
+              style={styles.input}
+              value={updateAlarmId}
+              onChangeText={setUpdateAlarmId}
+            />
+            <Text
+              style={{ marginTop: 10, marginBottom: 10, fontWeight: "bold" }}
+            >
+              New Time:
+            </Text>
+            <TextInput
+              placeholder="Hour (0-23)"
+              keyboardType="numeric"
+              style={styles.input}
+              value={updateTime.hour}
+              onChangeText={(text) =>
+                setUpdateTime({ ...updateTime, hour: text })
+              }
+            />
+            <TextInput
+              placeholder="Minute (0-59)"
+              keyboardType="numeric"
+              style={styles.input}
+              value={updateTime.minute}
+              onChangeText={(text) =>
+                setUpdateTime({ ...updateTime, minute: text })
+              }
+            />
+            <Text
+              style={{ marginTop: 10, marginBottom: 10, fontWeight: "bold" }}
+            >
+              New Repeat Days:
+            </Text>
+            <View style={styles.daysContainer}>
+              {WEEKDAYS.map((day) => (
+                <TouchableOpacity
+                  key={day.id}
+                  style={[
+                    styles.dayButton,
+                    updateSelectedDays.includes(day.id) &&
+                      styles.dayButtonSelected,
+                  ]}
+                  onPress={() => toggleUpdateDay(day.id)}
+                >
+                  <Text
+                    style={[
+                      styles.dayText,
+                      updateSelectedDays.includes(day.id) &&
+                        styles.dayTextSelected,
+                    ]}
+                  >
+                    {day.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={{ fontSize: 12, color: "#666", marginBottom: 10 }}>
+              {updateSelectedDays.length === 0
+                ? "No repeat (one-time alarm)"
+                : `Repeats: ${WEEKDAYS.filter((d) =>
+                    updateSelectedDays.includes(d.id),
+                  )
+                    .map((d) => d.fullName)
+                    .join(", ")}`}
+            </Text>
+            <Button title="Update Alarm" onPress={handleUpdateAlarm} />
           </Group>
 
           <Group name="Cancel an Alarm">
