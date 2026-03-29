@@ -21,6 +21,7 @@ export type AlarmConfig = {
   textColor: string;
   tintColor: string;
   subtitle?: string;
+  soundName?: string;
 };
 
 export type AlarmInfo = {

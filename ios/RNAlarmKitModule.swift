@@ -1,3 +1,5 @@
+import AVFoundation
+import ActivityKit
 import AlarmKit
 import AppIntents
 import ExpoModulesCore
@@ -7,7 +9,7 @@ import SwiftUI
 struct AlarmActivityMetadata: AlarmMetadata, Codable, Hashable, Sendable {
   var title: String
   var subtitle: String?
-  var alarmTime: String  // Formatted time like "7:30 AM"
+  var alarmTime: String  // Formatted time like '7:30 AM'
 
   init(title: String, subtitle: String? = nil, alarmTime: String) {
     self.title = title
@@ -48,6 +50,7 @@ public class RNAlarmKitModule: Module {
   private var notificationObserver: NSObjectProtocol?
   private var alarmUpdatesTask: Task<Void, Never>?
   private var alertingAlarmIds: Set<String> = []
+  private var audioPlayer: AVAudioPlayer?
 
   public func definition() -> ModuleDefinition {
     Name("RNAlarmKit")
@@ -75,6 +78,7 @@ public class RNAlarmKitModule: Module {
         for await alarms in self.alarmManager.alarmUpdates {
           if Task.isCancelled { break }
 
+          let oldAlertingIds = self.alertingAlarmIds
           var currentlyAlerting = Set<String>()
 
           for alarm in alarms {
@@ -83,8 +87,9 @@ public class RNAlarmKitModule: Module {
             if case .alerting = alarm.state {
               currentlyAlerting.insert(alarmIdString)
 
-              if !self.alertingAlarmIds.contains(alarmIdString) {
+              if !oldAlertingIds.contains(alarmIdString) {
                 DispatchQueue.main.async {
+                  // self.playAlarmSound(for: alarmIdString) // TODO: uncomment this later when sound playback is working as expected
                   self.sendEvent(
                     "onAlarmFired",
                     [
@@ -95,18 +100,30 @@ public class RNAlarmKitModule: Module {
             }
           }
 
+          let stoppedAlerting = oldAlertingIds.subtracting(currentlyAlerting)
+          if !stoppedAlerting.isEmpty {
+            DispatchQueue.main.async {
+              self.stopAlarmSound()
+            }
+          }
+
           self.alertingAlarmIds = currentlyAlerting
         }
       }
     }
 
     OnDestroy {
+      self.stopAlarmSound()
       if let observer = self.notificationObserver {
         NotificationCenter.default.removeObserver(observer)
       }
       self.alarmUpdatesTask?.cancel()
       self.alarmUpdatesTask = nil
       self.alertingAlarmIds.removeAll()
+    }
+
+    Function("stopSound") {
+      self.stopAlarmSound()
     }
 
     AsyncFunction("requestAuthorization") {
@@ -185,12 +202,15 @@ public class RNAlarmKitModule: Module {
             repeats: cadence
           ))
 
+        let alarmSound: AlertConfiguration.AlertSound = resolveAlarmSound(
+          soundName: config["soundName"])
+
         let alarmConfiguration = AlarmManager.AlarmConfiguration(
           schedule: schedule,
           attributes: attributes,
           stopIntent: dismissIntent,
           secondaryIntent: dismissIntent,
-
+          sound: alarmSound
         )
 
         let alarm = try await alarmManager.schedule(id: id, configuration: alarmConfiguration)
@@ -328,11 +348,15 @@ public class RNAlarmKitModule: Module {
             time: .init(hour: hour, minute: minute),
             repeats: cadence
           ))
+        let alarmSound: AlertConfiguration.AlertSound = resolveAlarmSound(
+          soundName: stored["soundName"] as? String)
+
         let configuration = AlarmManager.AlarmConfiguration(
           schedule: schedule,
           attributes: attributes,
           stopIntent: dismissIntent,
           secondaryIntent: dismissIntent,
+          sound: alarmSound
         )
 
         // Retry schedule with increasing delays — AlarmKit may not
@@ -445,6 +469,7 @@ public class RNAlarmKitModule: Module {
       "tintColor": config["tintColor"] ?? "#FF0000",
     ]
     if let subtitle = config["subtitle"] { entry["subtitle"] = subtitle }
+    if let soundName = config["soundName"] { entry["soundName"] = soundName }
     stored[id] = entry
     defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
   }
@@ -459,6 +484,61 @@ public class RNAlarmKitModule: Module {
     var stored = defaults.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
     stored.removeValue(forKey: id)
     defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
+  }
+
+  private func resolveAlarmSound(soundName: String?) -> AlertConfiguration.AlertSound {
+    guard let soundName = soundName, !soundName.isEmpty else {
+      return .default
+    }
+    // Try to find the actual file in the bundle to get the full filename with extension
+    let extensions = ["wav", "mp3", "m4a", "caf", "aiff"]
+    for ext in extensions {
+      if Bundle.main.url(forResource: soundName, withExtension: ext) != nil {
+        return .named("\(soundName).\(ext)")
+      }
+    }
+    // If not found with extensions, try the name as-is (might already include extension)
+    return .named(soundName)
+  }
+
+  private func playAlarmSound(for alarmId: String) {
+    print("playAlarmSound has been called")
+    guard let config = loadAlarmConfig(id: alarmId),
+      let soundName = config["soundName"] as? String,
+      !soundName.isEmpty
+    else { return }
+
+    let extensions = ["wav", "mp3", "m4a"]
+    var soundURL: URL?
+    for ext in extensions {
+      if let url = Bundle.main.url(forResource: soundName, withExtension: ext) {
+        soundURL = url
+        break
+      }
+    }
+    guard let url = soundURL else {
+      print("RNAlarmKit: Audio file '\(soundName)' not found in bundle")
+      return
+    }
+
+    do {
+      try AVAudioSession.sharedInstance().setCategory(
+        .playback, mode: .default, options: [.duckOthers])
+      try AVAudioSession.sharedInstance().setActive(true)
+      let player = try AVAudioPlayer(contentsOf: url)
+      player.numberOfLoops = -1
+      player.volume = 1.0
+      player.play()
+      self.audioPlayer = player
+    } catch {
+      print("RNAlarmKit: Error playing alarm sound: \(error)")
+    }
+  }
+
+  private func stopAlarmSound() {
+    audioPlayer?.stop()
+    audioPlayer = nil
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
   private func colorFromHex(_ hex: String) -> Color {
