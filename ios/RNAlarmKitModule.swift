@@ -35,6 +35,12 @@ public struct AlarmDismissedIntent: LiveActivityIntent {
   }
 
   public func perform() async throws -> some IntentResult {
+    // Persist the dismissed alarm ID so it survives cold start.
+    // On cold start, the intent may fire before the Expo module's
+    // OnCreate registers the NSNotification observer, causing the
+    // notification to be lost. OnCreate checks this key as a fallback.
+    UserDefaults.standard.set(alarmIdentifier, forKey: "RNAlarmKit.pendingDismissedAlarmId")
+
     NotificationCenter.default.post(
       name: NSNotification.Name("AlarmDismissed"),
       object: nil,
@@ -51,13 +57,39 @@ public class RNAlarmKitModule: Module {
   private var alarmUpdatesTask: Task<Void, Never>?
   private var alertingAlarmIds: Set<String> = []
   private var audioPlayer: AVAudioPlayer?
+  private var hasListeners: Bool = false
+  private var pendingEvents: [(name: String, body: [String: Any])] = []
 
   public func definition() -> ModuleDefinition {
     Name("RNAlarmKit")
 
     Events("onAlarmDismissed", "onAlarmFired")
 
+    OnStartObserving {
+      DispatchQueue.main.async {
+        self.hasListeners = true
+        let eventsToReplay = self.pendingEvents
+        self.pendingEvents.removeAll()
+        for event in eventsToReplay {
+          self.sendEvent(event.name, event.body)
+        }
+      }
+    }
+
+    OnStopObserving {
+      DispatchQueue.main.async {
+        self.hasListeners = false
+      }
+    }
+
     OnCreate {
+      // Check for a dismiss event that fired before this observer was set up
+      // (cold start: AlarmDismissedIntent.perform() can run before OnCreate)
+      if let pendingId = UserDefaults.standard.string(forKey: "RNAlarmKit.pendingDismissedAlarmId") {
+        UserDefaults.standard.removeObject(forKey: "RNAlarmKit.pendingDismissedAlarmId")
+        self.emitEvent("onAlarmDismissed", ["alarmId": pendingId])
+      }
+
       // Listen for alarm dismissed notifications from the AppIntent
       self.notificationObserver = NotificationCenter.default.addObserver(
         forName: NSNotification.Name("AlarmDismissed"),
@@ -65,7 +97,9 @@ public class RNAlarmKitModule: Module {
         queue: .main
       ) { [weak self] notification in
         if let alarmID = notification.userInfo?["alarmID"] as? String {
-          self?.sendEvent(
+          // Clear the persisted ID since we handled it via the notification
+          UserDefaults.standard.removeObject(forKey: "RNAlarmKit.pendingDismissedAlarmId")
+          self?.emitEvent(
             "onAlarmDismissed",
             [
               "alarmId": alarmID
@@ -90,7 +124,7 @@ public class RNAlarmKitModule: Module {
               if !oldAlertingIds.contains(alarmIdString) {
                 DispatchQueue.main.async {
                   // self.playAlarmSound(for: alarmIdString) // TODO: uncomment this later when sound playback is working as expected
-                  self.sendEvent(
+                  self.emitEvent(
                     "onAlarmFired",
                     [
                       "alarmId": alarmIdString
@@ -532,6 +566,14 @@ public class RNAlarmKitModule: Module {
       self.audioPlayer = player
     } catch {
       print("RNAlarmKit: Error playing alarm sound: \(error)")
+    }
+  }
+
+  private func emitEvent(_ name: String, _ body: [String: Any]) {
+    if hasListeners {
+      self.sendEvent(name, body)
+    } else {
+      pendingEvents.append((name: name, body: body))
     }
   }
 
