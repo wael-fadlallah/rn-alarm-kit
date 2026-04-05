@@ -24,6 +24,7 @@ declare class AlarmkitModule extends NativeModule<AlarmkitModuleEvents> {
     minute: number,
     repeats: number[],
   ): Promise<string>;
+  stopSound(): void;
 }
 
 export default requireNativeModule<AlarmkitModule>("RNAlarmKit");

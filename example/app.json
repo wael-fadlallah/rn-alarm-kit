@@ -16,7 +16,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "expo.modules.alarmkit.example",
       "infoPlist": {
-        "NSAlarmKitUsageDescription": "This app needs access to schedule alarms for your reminders and notifications."
+        "NSAlarmKitUsageDescription": "This app needs access to schedule alarms for your reminders and notifications.",
+        "UIBackgroundModes": ["audio"]
       }
     },
     "plugins": [

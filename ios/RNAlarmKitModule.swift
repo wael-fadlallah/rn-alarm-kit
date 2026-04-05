@@ -1,3 +1,5 @@
+import AVFoundation
+import ActivityKit
 import AlarmKit
 import AppIntents
 import ExpoModulesCore
@@ -7,7 +9,7 @@ import SwiftUI
 struct AlarmActivityMetadata: AlarmMetadata, Codable, Hashable, Sendable {
   var title: String
   var subtitle: String?
-  var alarmTime: String  // Formatted time like "7:30 AM"
+  var alarmTime: String  // Formatted time like '7:30 AM'
 
   init(title: String, subtitle: String? = nil, alarmTime: String) {
     self.title = title
@@ -33,6 +35,12 @@ public struct AlarmDismissedIntent: LiveActivityIntent {
   }
 
   public func perform() async throws -> some IntentResult {
+    // Persist the dismissed alarm ID so it survives cold start.
+    // On cold start, the intent may fire before the Expo module's
+    // OnCreate registers the NSNotification observer, causing the
+    // notification to be lost. OnCreate checks this key as a fallback.
+    UserDefaults.standard.set(alarmIdentifier, forKey: "RNAlarmKit.pendingDismissedAlarmId")
+
     NotificationCenter.default.post(
       name: NSNotification.Name("AlarmDismissed"),
       object: nil,
@@ -48,13 +56,40 @@ public class RNAlarmKitModule: Module {
   private var notificationObserver: NSObjectProtocol?
   private var alarmUpdatesTask: Task<Void, Never>?
   private var alertingAlarmIds: Set<String> = []
+  private var audioPlayer: AVAudioPlayer?
+  private var hasListeners: Bool = false
+  private var pendingEvents: [(name: String, body: [String: Any])] = []
 
   public func definition() -> ModuleDefinition {
     Name("RNAlarmKit")
 
     Events("onAlarmDismissed", "onAlarmFired")
 
+    OnStartObserving {
+      DispatchQueue.main.async {
+        self.hasListeners = true
+        let eventsToReplay = self.pendingEvents
+        self.pendingEvents.removeAll()
+        for event in eventsToReplay {
+          self.sendEvent(event.name, event.body)
+        }
+      }
+    }
+
+    OnStopObserving {
+      DispatchQueue.main.async {
+        self.hasListeners = false
+      }
+    }
+
     OnCreate {
+      // Check for a dismiss event that fired before this observer was set up
+      // (cold start: AlarmDismissedIntent.perform() can run before OnCreate)
+      if let pendingId = UserDefaults.standard.string(forKey: "RNAlarmKit.pendingDismissedAlarmId") {
+        UserDefaults.standard.removeObject(forKey: "RNAlarmKit.pendingDismissedAlarmId")
+        self.emitEvent("onAlarmDismissed", ["alarmId": pendingId])
+      }
+
       // Listen for alarm dismissed notifications from the AppIntent
       self.notificationObserver = NotificationCenter.default.addObserver(
         forName: NSNotification.Name("AlarmDismissed"),
@@ -62,7 +97,9 @@ public class RNAlarmKitModule: Module {
         queue: .main
       ) { [weak self] notification in
         if let alarmID = notification.userInfo?["alarmID"] as? String {
-          self?.sendEvent(
+          // Clear the persisted ID since we handled it via the notification
+          UserDefaults.standard.removeObject(forKey: "RNAlarmKit.pendingDismissedAlarmId")
+          self?.emitEvent(
             "onAlarmDismissed",
             [
               "alarmId": alarmID
@@ -75,6 +112,7 @@ public class RNAlarmKitModule: Module {
         for await alarms in self.alarmManager.alarmUpdates {
           if Task.isCancelled { break }
 
+          let oldAlertingIds = self.alertingAlarmIds
           var currentlyAlerting = Set<String>()
 
           for alarm in alarms {
@@ -83,9 +121,10 @@ public class RNAlarmKitModule: Module {
             if case .alerting = alarm.state {
               currentlyAlerting.insert(alarmIdString)
 
-              if !self.alertingAlarmIds.contains(alarmIdString) {
+              if !oldAlertingIds.contains(alarmIdString) {
                 DispatchQueue.main.async {
-                  self.sendEvent(
+                  // self.playAlarmSound(for: alarmIdString) // TODO: uncomment this later when sound playback is working as expected
+                  self.emitEvent(
                     "onAlarmFired",
                     [
                       "alarmId": alarmIdString
@@ -95,18 +134,30 @@ public class RNAlarmKitModule: Module {
             }
           }
 
+          let stoppedAlerting = oldAlertingIds.subtracting(currentlyAlerting)
+          if !stoppedAlerting.isEmpty {
+            DispatchQueue.main.async {
+              self.stopAlarmSound()
+            }
+          }
+
           self.alertingAlarmIds = currentlyAlerting
         }
       }
     }
 
     OnDestroy {
+      self.stopAlarmSound()
       if let observer = self.notificationObserver {
         NotificationCenter.default.removeObserver(observer)
       }
       self.alarmUpdatesTask?.cancel()
       self.alarmUpdatesTask = nil
       self.alertingAlarmIds.removeAll()
+    }
+
+    Function("stopSound") {
+      self.stopAlarmSound()
     }
 
     AsyncFunction("requestAuthorization") {
@@ -185,12 +236,15 @@ public class RNAlarmKitModule: Module {
             repeats: cadence
           ))
 
+        let alarmSound: AlertConfiguration.AlertSound = resolveAlarmSound(
+          soundName: config["soundName"])
+
         let alarmConfiguration = AlarmManager.AlarmConfiguration(
           schedule: schedule,
           attributes: attributes,
           stopIntent: dismissIntent,
           secondaryIntent: dismissIntent,
-
+          sound: alarmSound
         )
 
         let alarm = try await alarmManager.schedule(id: id, configuration: alarmConfiguration)
@@ -328,11 +382,15 @@ public class RNAlarmKitModule: Module {
             time: .init(hour: hour, minute: minute),
             repeats: cadence
           ))
+        let alarmSound: AlertConfiguration.AlertSound = resolveAlarmSound(
+          soundName: stored["soundName"] as? String)
+
         let configuration = AlarmManager.AlarmConfiguration(
           schedule: schedule,
           attributes: attributes,
           stopIntent: dismissIntent,
           secondaryIntent: dismissIntent,
+          sound: alarmSound
         )
 
         // Retry schedule with increasing delays — AlarmKit may not
@@ -445,6 +503,7 @@ public class RNAlarmKitModule: Module {
       "tintColor": config["tintColor"] ?? "#FF0000",
     ]
     if let subtitle = config["subtitle"] { entry["subtitle"] = subtitle }
+    if let soundName = config["soundName"] { entry["soundName"] = soundName }
     stored[id] = entry
     defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
   }
@@ -459,6 +518,69 @@ public class RNAlarmKitModule: Module {
     var stored = defaults.dictionary(forKey: "RNAlarmKit.alarmConfigs") ?? [:]
     stored.removeValue(forKey: id)
     defaults.set(stored, forKey: "RNAlarmKit.alarmConfigs")
+  }
+
+  private func resolveAlarmSound(soundName: String?) -> AlertConfiguration.AlertSound {
+    guard let soundName = soundName, !soundName.isEmpty else {
+      return .default
+    }
+    // Try to find the actual file in the bundle to get the full filename with extension
+    let extensions = ["wav", "mp3", "m4a", "caf", "aiff"]
+    for ext in extensions {
+      if Bundle.main.url(forResource: soundName, withExtension: ext) != nil {
+        return .named("\(soundName).\(ext)")
+      }
+    }
+    // If not found with extensions, try the name as-is (might already include extension)
+    return .named(soundName)
+  }
+
+  private func playAlarmSound(for alarmId: String) {
+    print("playAlarmSound has been called")
+    guard let config = loadAlarmConfig(id: alarmId),
+      let soundName = config["soundName"] as? String,
+      !soundName.isEmpty
+    else { return }
+
+    let extensions = ["wav", "mp3", "m4a"]
+    var soundURL: URL?
+    for ext in extensions {
+      if let url = Bundle.main.url(forResource: soundName, withExtension: ext) {
+        soundURL = url
+        break
+      }
+    }
+    guard let url = soundURL else {
+      print("RNAlarmKit: Audio file '\(soundName)' not found in bundle")
+      return
+    }
+
+    do {
+      try AVAudioSession.sharedInstance().setCategory(
+        .playback, mode: .default, options: [.duckOthers])
+      try AVAudioSession.sharedInstance().setActive(true)
+      let player = try AVAudioPlayer(contentsOf: url)
+      player.numberOfLoops = -1
+      player.volume = 1.0
+      player.play()
+      self.audioPlayer = player
+    } catch {
+      print("RNAlarmKit: Error playing alarm sound: \(error)")
+    }
+  }
+
+  private func emitEvent(_ name: String, _ body: [String: Any]) {
+    if hasListeners {
+      self.sendEvent(name, body)
+    } else {
+      pendingEvents.append((name: name, body: body))
+    }
+  }
+
+  private func stopAlarmSound() {
+    audioPlayer?.stop()
+    audioPlayer = nil
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
   private func colorFromHex(_ hex: String) -> Color {
